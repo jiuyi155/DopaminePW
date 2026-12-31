@@ -1,0 +1,279 @@
+name: Build Dopamine IPA (intel slim)
+
+on:
+  push:
+    branches:
+      - intel-slim
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select Xcode (newest 26.x)
+        run: |
+          set -euo pipefail
+          XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$XC" ]; then
+            sudo xcode-select -s "$XC/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install GNU make 4.4.1 from source (no brew)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/gmake-src"
+          cd "$RUNNER_TEMP/gmake-src"
+          curl -fL --retry 3 --connect-timeout 20 --max-time 180 -o make.tar.gz \
+            https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz \
+            || curl -fL --retry 3 --connect-timeout 20 --max-time 180 -o make.tar.gz \
+            https://mirrors.kernel.org/gnu/make/make-4.4.1.tar.gz
+          tar xzf make.tar.gz
+          cd make-4.4.1
+          ./configure --prefix="$HOME/.local" --disable-nls >/dev/null
+          make -j"$(sysctl -n hw.ncpu)" >/dev/null
+          make install >/dev/null
+          ln -sf make "$HOME/.local/bin/gmake"
+          "$HOME/.local/bin/make" --version | head -1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install prebuilt ldid + trustcache (no brew)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fL --retry 3 --connect-timeout 20 --max-time 120 \
+            -o "$HOME/.local/bin/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          curl -fL --retry 3 --connect-timeout 20 --max-time 120 \
+            -o "$HOME/.local/bin/trustcache" \
+            https://github.com/CRKatri/trustcache/releases/download/v2.0/trustcache_macos_x86_64
+          chmod +x "$HOME/.local/bin/ldid" "$HOME/.local/bin/trustcache"
+          xattr -dr com.apple.quarantine "$HOME/.local/bin" 2>/dev/null || true
+          ls -la "$HOME/.local/bin"
+          "$HOME/.local/bin/ldid" 2>&1 | head -2 || true
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install dpkg-deb shim (python, no brew)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/dpkg-deb" <<'SHIM_EOF'
+#!/usr/bin/env python3
+"""Minimal dpkg-deb replacement: --root-owner-group -Zzstd -b <dir> <out.deb>."""
+import sys, os, io, tarfile, hashlib, subprocess, tempfile, time
+
+def die(msg):
+    sys.stderr.write("dpkg-deb shim: " + msg + "\n")
+    sys.exit(1)
+
+def parse_args(argv):
+    build_dir = out_path = None
+    pos = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-b", "--build"):
+            i += 1; continue
+        if a.startswith("-Z"):
+            if a == "-Z":
+                i += 1
+            i += 1; continue
+        if a.startswith("-"):
+            i += 1; continue
+        pos.append(a); i += 1
+    if len(pos) != 2:
+        die("expected <dir> <out.deb>, got %r" % (pos,))
+    return pos[0], pos[1]
+
+def add_tree(tar, root, skip_top=None, extra=None):
+    root = os.path.abspath(root)
+    def add(path, arcname):
+        st = os.lstat(path)
+        ti = tarfile.TarInfo(arcname)
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = "root"
+        ti.mtime = int(st.st_mtime)
+        if os.path.islink(path):
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = os.readlink(path)
+            ti.mode = 0o777
+            tar.addfile(ti)
+        elif os.path.isdir(path):
+            ti.type = tarfile.DIRTYPE
+            ti.mode = 0o755
+            tar.addfile(ti)
+        elif os.path.isfile(path):
+            ti.type = tarfile.REGTYPE
+            ti.mode = 0o755 if (st.st_mode & 0o111) else 0o644
+            ti.size = st.st_size
+            with open(path, "rb") as f:
+                tar.addfile(ti, f)
+        else:
+            die("unsupported file type: " + path)
+    for name in sorted(os.listdir(root)):
+        if name == skip_top:
+            continue
+        add(os.path.join(root, name), "./" + name)
+        if os.path.isdir(os.path.join(root, name)) and not os.path.islink(os.path.join(root, name)):
+            walk(os.path.join(root, name), "./" + name, add)
+
+def walk(d, arc, add):
+    for name in sorted(os.listdir(d)):
+        p = os.path.join(d, name)
+        a = arc + "/" + name
+        add(p, a)
+        if os.path.isdir(p) and not os.path.islink(p):
+            walk(p, a, add)
+
+def zstd(data):
+    p = subprocess.Popen(["zstd", "-q", "-c", "-T0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    out, _ = p.communicate(data)
+    if p.returncode != 0:
+        die("zstd failed")
+    return out
+
+def make_control_tar(root):
+    debian = os.path.join(root, "DEBIAN")
+    if not os.path.isdir(debian):
+        die("missing DEBIAN directory")
+    # md5sums for data files
+    sums = []
+    def collect(d, arc):
+        for name in sorted(os.listdir(d)):
+            p = os.path.join(d, name)
+            a = arc + name
+            if os.path.isdir(p) and not os.path.islink(p):
+                collect(p, a + "/")
+            elif os.path.isfile(p) and not os.path.islink(p):
+                h = hashlib.md5(open(p, "rb").read()).hexdigest()
+                sums.append("%s  %s\n" % (h, a))
+    for name in sorted(os.listdir(root)):
+        if name == "DEBIAN":
+            continue
+        p = os.path.join(root, name)
+        if os.path.isdir(p) and not os.path.islink(p):
+            collect(p, name + "/")
+        elif os.path.isfile(p) and not os.path.islink(p):
+            sums.append("%s  %s\n" % (hashlib.md5(open(p, "rb").read()).hexdigest(), name))
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name in sorted(os.listdir(debian)):
+            p = os.path.join(debian, name)
+            ti = tarfile.TarInfo("./" + name)
+            st = os.lstat(p)
+            ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"; ti.mtime = int(st.st_mtime)
+            if os.path.isdir(p) and not os.path.islink(p):
+                ti.type = tarfile.DIRTYPE; ti.mode = 0o755; tar.addfile(ti)
+            else:
+                ti.type = tarfile.REGTYPE; ti.mode = 0o644; ti.size = st.st_size
+                tar.addfile(ti, io.BytesIO(open(p, "rb").read()))
+        if not os.path.exists(os.path.join(debian, "md5sums")):
+            data = "".join(sums).encode()
+            ti = tarfile.TarInfo("./md5sums")
+            ti.uid = ti.gid = 0; ti.uname = ti.gname = "root"; ti.mtime = int(time.time())
+            ti.mode = 0o644; ti.size = len(data)
+            tar.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+def make_data_tar(root):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        add_tree(tar, root, skip_top="DEBIAN")
+    return buf.getvalue()
+
+def ar_header(name, size, mtime):
+    h = "%-16s%-12d%-6d%-6d%-8s%-10d`\n" % (name, mtime, 0, 0, "100644", size)
+    return h.encode("ascii")
+
+def main():
+    if len(sys.argv) < 2:
+        die("no args")
+    bdir, out = parse_args(sys.argv[1:])
+    control_tar = zstd(make_control_tar(bdir))
+    data_tar = zstd(make_data_tar(bdir))
+    members = [("debian-binary", b"2.0\n"), ("control.tar.zst", control_tar), ("data.tar.zst", data_tar)]
+    with open(out, "wb") as f:
+        f.write(b"!<arch>\n")
+        for name, data in members:
+            f.write(ar_header(name, len(data), int(time.time())))
+            f.write(data)
+            if len(data) % 2:
+                f.write(b"\n")
+    sys.stderr.write("dpkg-deb shim: wrote %s (%d bytes)\n" % (out, os.path.getsize(out)))
+
+if __name__ == "__main__":
+    main()
+SHIM_EOF
+          chmod +x "$HOME/.local/bin/dpkg-deb"
+          python3 -I -m py_compile "$HOME/.local/bin/dpkg-deb"
+          command -v zstd || echo "WARNING: zstd not found"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify SDK libarchive (use SDK, no brew)
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK=$SDK"
+          ls -la "$SDK/usr/include/archive.h" "$SDK/usr/lib/libarchive.tbd"
+          ls -la "$SDK/usr/include/archive_entry.h" 2>/dev/null || true
+
+      - name: Set up Theos
+        run: |
+          set -euo pipefail
+          export THEOS="$HOME/theos"
+          if [ ! -d "$THEOS" ]; then
+            git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/theos/theos.git "$THEOS"
+          fi
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p "$THEOS/sdks"
+          ln -sfn "$SDK" "$THEOS/sdks/iPhoneOS.sdk"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+
+      - name: Download Procursus bootstraps
+        run: |
+          set -euo pipefail
+          cd Application/Dopamine/Resources
+          chmod +x download_bootstraps.sh
+          ./download_bootstraps.sh
+          ls -la bootstrap_1800.tar.zst bootstrap_1900.tar.zst
+
+      - name: Build BaseBin + Packages + ad-hoc IPA
+        run: |
+          set -euo pipefail
+          export THEOS BUILD_STANDALONE=0 NIGHTLY=0
+          command -v make; make --version | head -1
+          command -v ldid; ldid 2>&1 | head -3 || true
+          command -v dpkg-deb
+          command -v trustcache
+          make -C BaseBin
+          make -C Packages
+          make -C Application
+          ls -la Application/Dopamine.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: DopaminePW-unsigned
+          path: Application/Dopamine.ipa
+          if-no-files-found: error
