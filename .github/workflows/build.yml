@@ -23,7 +23,7 @@ jobs:
     #     --token <RUNNER_TOKEN> --labels xcode-27
     # Only push-to-main / dispatch trigger this (no pull_request), so untrusted
     # fork PRs never execute on your machine.
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
