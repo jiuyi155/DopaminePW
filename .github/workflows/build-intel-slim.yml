@@ -83,13 +83,24 @@ jobs:
           command -v zstd || echo "WARNING: zstd not found"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Verify SDK libarchive (use SDK, no brew)
+      - name: Provide libarchive headers (from macOS SDK, no brew)
         run: |
           set -euo pipefail
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          echo "SDK=$SDK"
-          ls -la "$SDK/usr/include/archive.h" "$SDK/usr/lib/libarchive.tbd"
-          ls -la "$SDK/usr/include/archive_entry.h" 2>/dev/null || true
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          MAC_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "IOS=$IOS_SDK"
+          echo "MAC=$MAC_SDK"
+          ls -la "$IOS_SDK/usr/lib/libarchive.tbd"
+          mkdir -p "$HOME/.local/include"
+          for h in archive.h archive_entry.h; do
+            if [ -f "$MAC_SDK/usr/include/$h" ]; then
+              cp "$MAC_SDK/usr/include/$h" "$HOME/.local/include/$h"
+            else
+              curl -fL --retry 3 --max-time 60                 -o "$HOME/.local/include/$h"                 "https://raw.githubusercontent.com/libarchive/libarchive/v3.7.7/libarchive/$h"
+            fi
+          done
+          ls -la "$HOME/.local/include"
+          echo "CPATH=$HOME/.local/include" >> "$GITHUB_ENV"
 
       - name: Set up Theos
         run: |
