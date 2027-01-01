@@ -397,9 +397,45 @@ static UILabel *diag_find_label(UIView *view, NSString *text, int depth) {
     return nil;
 }
 
+static void diag_collect_scrollviews(UIView *view, NSMutableArray<UIScrollView *> *out, int depth) {
+    if (view == nil || depth > 20) return;
+    if ([view isKindOfClass:UIScrollView.class]) [out addObject:(UIScrollView *)view];
+    for (UIView *subview in view.subviews) diag_collect_scrollviews(subview, out, depth + 1);
+}
+
+static UILabel *diag_find_label_contains(UIView *view, NSString *text, int depth) {
+    if (view == nil || depth > 20) return nil;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        if (label.text.length > 0 && [label.text containsString:text]) return label;
+    }
+    for (UIView *subview in view.subviews) {
+        UILabel *found = diag_find_label_contains(subview, text, depth + 1);
+        if (found != nil) return found;
+    }
+    return nil;
+}
+
 static void diag_select_sidebar(NSString *title) {
     UIWindow *window = diag_key_window();
+    // Our injected rows live in the last section of the sidebar list; scroll
+    // the sidebar collection view(s) to the bottom so the row is realised.
+    NSMutableArray<UIScrollView *> *scrolls = [NSMutableArray array];
+    diag_collect_scrollviews(window, scrolls, 0);
+    for (UIScrollView *scroll in scrolls) {
+        if (scroll.bounds.size.width > 0 && scroll.bounds.size.width < 400 &&
+            scroll.contentSize.height > scroll.bounds.size.height + 10) {
+            CGPoint bottom = CGPointMake(scroll.contentOffset.x,
+                                         scroll.contentSize.height - scroll.bounds.size.height);
+            [scroll setContentOffset:bottom animated:NO];
+            [scroll layoutIfNeeded];
+            PL27BridgeLog(@"DIAG sidebar scrolled %@ to %@ (contentH=%.1f)",
+                          NSStringFromClass(scroll.class), NSStringFromCGPoint(bottom),
+                          scroll.contentSize.height);
+        }
+    }
     UILabel *label = diag_find_label(window, title, 0);
+    if (label == nil) label = diag_find_label_contains(window, title, 0);
     if (label == nil) {
         PL27BridgeLog(@"DIAG sidebar: label \"%@\" not found", title);
         return;
@@ -436,9 +472,14 @@ static void diag_select_sidebar(NSString *title) {
         }
         if ([delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) {
             [delegate collectionView:cv didSelectItemAtIndexPath:indexPath];
-            PL27BridgeLog(@"DIAG sidebar didSelect sent");
+            PL27BridgeLog(@"DIAG sidebar didSelect sent to %@", NSStringFromClass([delegate class]));
         }
         [cv selectItemAtIndexPath:indexPath animated:YES scrollPosition:UICollectionViewScrollPositionNone];
+        if (collectionCell != nil) {
+            BOOL act = [collectionCell accessibilityActivate];
+            PL27BridgeLog(@"DIAG sidebar accessibilityActivate=%d gestures=%lu", act,
+                          (unsigned long)collectionCell.gestureRecognizers.count);
+        }
         return;
     }
     if (tableCell != nil) {
