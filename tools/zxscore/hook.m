@@ -42,13 +42,22 @@ static NSString *zx_fake_text(NSString *s) {
     return s;
 }
 
+static BOOL zx_name_is_score(NSString *name) {
+    NSString *cn = name.lowercaseString;
+    return [cn containsString:@"score"] || [cn containsString:@"exam"] ||
+           [cn containsString:@"result"] || [cn containsString:@"report"] ||
+           [cn containsString:@"grade"] || [cn containsString:@"chengji"];
+}
 static BOOL zx_score_context(UIView *v) {
     int depth = 0;
     for (UIView *cur = v; cur != nil && depth < 12; cur = cur.superview, depth++) {
-        NSString *cn = NSStringFromClass(cur.class).lowercaseString;
-        if ([cn containsString:@"score"] || [cn containsString:@"exam"] ||
-            [cn containsString:@"result"] || [cn containsString:@"report"] ||
-            [cn containsString:@"grade"]) return YES;
+        if (zx_name_is_score(NSStringFromClass(cur.class))) return YES;
+    }
+    UIResponder *r = v.nextResponder;
+    depth = 0;
+    while (r != nil && depth < 12) {
+        if ([r isKindOfClass:UIViewController.class] && zx_name_is_score(NSStringFromClass(r.class))) return YES;
+        r = r.nextResponder; depth++;
     }
     return NO;
 }
@@ -185,8 +194,41 @@ static void zx_swizzle_all(void) {
     }
 }
 
+static void zx_install_vc_web_hooks(void) {
+    static BOOL done; if (done) return; done = YES;
+    // UIViewController viewDidAppear logging for zhixue VCs
+    Class vcCls = [UIViewController class];
+    Method vda = class_getInstanceMethod(vcCls, @selector(viewDidAppear:));
+    if (vda) {
+        IMP orig = method_getImplementation(vda);
+        IMP rep = imp_implementationWithBlock(^(UIViewController *selfVC, BOOL animated) {
+            @try {
+                const char *img = class_getImageName(object_getClass(selfVC));
+                if (img && strstr(img, "zhixue")) {
+                    zx_log(@"VC %@ title=%@", NSStringFromClass(object_getClass(selfVC)), selfVC.title ?: @"");
+                }
+            } @catch (__unused NSException *e) {}
+            ((void (*)(id, SEL, BOOL))orig)(selfVC, @selector(viewDidAppear:), animated);
+        });
+        method_setImplementation(vda, rep);
+    }
+    Class wvCls = NSClassFromString(@"WKWebView");
+    if (wvCls) {
+        Method lr = class_getInstanceMethod(wvCls, @selector(loadRequest:));
+        if (lr) {
+            IMP orig = method_getImplementation(lr);
+            IMP rep = imp_implementationWithBlock(^(WKWebView *selfWV, NSURLRequest *req) {
+                @try { zx_log(@"WEBVIEW loadRequest %@", req.URL.absoluteString ?: @"?"); } @catch (__unused NSException *e) {}
+                ((void (*)(id, SEL, id))orig)(selfWV, @selector(loadRequest:), req);
+            });
+            method_setImplementation(lr, rep);
+        }
+    }
+}
+
 __attribute__((constructor)) static void zx_init(void) {
     @autoreleasepool {
         zx_swizzle_all();
+        zx_install_vc_web_hooks();
     }
 }
