@@ -116,11 +116,11 @@ static void zx_swizzle_all(void) {
             if (strncmp(name, "set", 3) != 0 && strncmp(name, "add", 3) != 0) continue;
             NSString *low = [NSString stringWithUTF8String:name].lowercaseString;
             if (![low containsString:@"score"]) continue;
-            if (getenv("ZXSCORE_QUIET") == NULL) {
+            {
                 static NSMutableSet *logged;
                 if (!logged) logged = [NSMutableSet set];
                 NSString *key = [NSString stringWithFormat:@"%@-%s", NSStringFromClass(cls), name];
-                if (![logged containsObject:key] && logged.count < 200) {
+                if (![logged containsObject:key] && logged.count < 300) {
                     [logged addObject:key];
                     zx_log(@"SCOREMETHOD %@ %s type=%s", NSStringFromClass(cls), name,
                            method_getTypeEncoding(methods[j]) ?: "?");
@@ -139,9 +139,10 @@ static void zx_swizzle_all(void) {
         IMP origSetText = method_getImplementation(setText);
         IMP rep = imp_implementationWithBlock(^(UILabel *selfLabel, NSString *text) {
             NSString *t = text;
-            if (getenv("ZXSCORE_QUIET") == NULL && text.length > 0 && text.length <= 24 &&
+            if (text.length > 0 && text.length <= 24 &&
                 [text rangeOfCharacterFromSet:[NSCharacterSet decimalDigitCharacterSet]].location != NSNotFound) {
-                zx_log(@"LABEL \"%@\" chain=%@", text, zx_chain(selfLabel));
+                static int labelLogs = 0;
+                if (labelLogs < 4000) { labelLogs++; zx_log(@"LABEL \"%@\" chain=%@", text, zx_chain(selfLabel)); }
             }
             if ([selfLabel isKindOfClass:UILabel.class] && zx_score_context(selfLabel)) {
                 t = zx_fake_text(text);
@@ -150,7 +151,8 @@ static void zx_swizzle_all(void) {
         });
         method_setImplementation(setText, rep);
     }
-    if (getenv("ZXSCORE_QUIET") == NULL) {
+    {
+        static BOOL dumped; if (!dumped) { dumped = YES;
         int cn = objc_getClassList(NULL, 0);
         Class *cs = (Class *)malloc(sizeof(Class) * (size_t)cn);
         cn = objc_getClassList(cs, cn);
@@ -165,7 +167,7 @@ static void zx_swizzle_all(void) {
             }
         }
         free(cs);
-        if (getenv("ZXSCORE_QUIET") == NULL) setenv("ZXSCORE_QUIET", "1", 1);
+        }
     }
     Method setAttr = class_getInstanceMethod(labelCls, @selector(setAttributedText:));
     if (setAttr != NULL) {
