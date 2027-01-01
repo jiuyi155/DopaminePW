@@ -61,10 +61,11 @@ static void zx_swizzle_selector(Class cls, SEL sel, IMP orig) {
         method_getArgumentType(m, 2, argType, sizeof(argType));
         if (argType[0] != '@') return; // only object arguments, never raw pointers/structs
         if (retType[0] != 'v' && retType[0] != '@') return;
+        BOOL returnsObject = (retType[0] == '@');
         rep = imp_implementationWithBlock(^(id selfObj, id arg) {
             id newArg = arg;
             @try { newArg = zx_adjust_arg(arg); } @catch (__unused NSException *e) {}
-            if (retType[0] == '@') {
+            if (returnsObject) {
                 return ((id (*)(id, SEL, id))orig)(selfObj, sel, newArg);
             }
             ((void (*)(id, SEL, id))orig)(selfObj, sel, newArg);
