@@ -40,6 +40,12 @@ static NSString *zx_fake_text(NSString *s) {
     if ([sc scanDouble:&d] && sc.isAtEnd && d >= 0 && d <= 150) {
         return fen ? @"999999分" : @"999999";
     }
+    if ([t isEqualToString:@"优秀"] || [t isEqualToString:@"A+"] || [t isEqualToString:@"A"]) return s;
+    if (t.length <= 3) {
+        unichar c0 = [t characterAtIndex:0];
+        if ((c0 == 'A' || c0 == 'B' || c0 == 'C' || c0 == 'D' || c0 == 'E' || c0 == 'a' || c0 == 'b' || c0 == 'c' || c0 == 'd' || c0 == 'e') && t.length <= 2) return @"A+";
+    }
+    if ([@[@"良好",@"中等",@"及格",@"不及格",@"待提高",@"待及格",@"较差",@"差",@"优",@"良",@"中",@"合格",@"不合格"] containsObject:t]) return @"优秀";
     return s;
 }
 
@@ -200,10 +206,15 @@ static NSString *const kZXFakeJS = @"(function(){"
 @"function fakeNode(n){"
 @"  if(!n||n.nodeType!==3)return;"
 @"  var t=n.nodeValue;if(!t)return;"
+@"  var g=t.replace(/^\\s+|\\s+$/g,'');"
+@"  if(!g)return;"
 @"  var m=t.match(/^(\\s*)(\\d{1,3}(?:\\.\\d{1,2})?)(\\s*分?)(\\s*)$/);"
-@"  if(!m)return;"
-@"  var v=parseFloat(m[2]);"
-@"  if(v>=0&&v<=150){n.nodeValue=m[1]+'999999'+(m[3]||'');applied++;}"
+@"  if(m){var v=parseFloat(m[2]);if(v>=0&&v<=150){n.nodeValue=m[1]+'999999'+(m[3]||'');applied++;return;}}"
+@"  var g2=g.replace(/\\s/g,'');"
+@"  if(/^[A-Ea-e][+-]?等?$/.test(g2) && g2!=='A+' && g2!=='a+'){n.nodeValue=t.replace(g,'A+');applied++;return;}"
+@"  if(/^(优秀|良好|中等|及格|不及格|待提高|待及格|较差|差|优|良|中|合格|不合格)$/.test(g2) && g2!=='优秀'){n.nodeValue=t.replace(g,'优秀');applied++;return;}"
+@"  var gm=t.match(/^(.*(?:等级|评级|Level|level)\\s*[：:]?\\s*)([A-Ea-e][+-]?等?|优秀|良好|中等|及格|不及格|待提高|待及格|较差|差)\\s*$/);"
+@"  if(gm){var tok=/^[A-Ea-e]/.test(gm[2])?'A+':'优秀';n.nodeValue=gm[1]+tok;applied++;return;}"
 @"}"
 @"function walk(root){"
 @"  if(!root)return;"
