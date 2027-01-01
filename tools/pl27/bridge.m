@@ -364,7 +364,7 @@ static void schedule_pane_for_identity(NSString *identity) {
                    (unsigned long)navigation.viewControllers.count,
                    NSStringFromClass(navigation.class));
         [navigation pushViewController:pane animated:YES];
-        PL27DiagAfterPane(pane, navigation, title);
+        PL27DiagAfterPane(pane, navigation, title_for_identity(identity));
     });
 }
 
