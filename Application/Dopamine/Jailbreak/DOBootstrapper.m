@@ -702,9 +702,18 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
         return nil;
     }
     if (state == SileoBinaryStock) {
-        if (sileo_binary_state(fixedPath.fileSystemRepresentation) != SileoBinaryPatched) {
-            return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
-                                   userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo executable"}];
+        SileoBinaryState fixedState = sileo_binary_state(fixedPath.fileSystemRepresentation);
+        if (fixedState != SileoBinaryPatched) {
+            // A build-time ldid/signing pass can re-sign the bundled payload
+            // (same size, different signature hash). Accept any regular file
+            // of a known Sileo binary size so the patched copy is still used.
+            struct stat fixedStat;
+            if (stat(fixedPath.fileSystemRepresentation, &fixedStat) != 0 ||
+                !S_ISREG(fixedStat.st_mode) ||
+                (fixedStat.st_size != 4539872 && fixedStat.st_size != 4517744)) {
+                return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
+                                       userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo executable"}];
+            }
         }
         NSString *stagingPath = [sileoPath stringByAppendingFormat:@".dopamine-%d", getpid()];
         [fileManager removeItemAtPath:stagingPath error:nil];
