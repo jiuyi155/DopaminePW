@@ -547,7 +547,7 @@ void PL27BridgeLog(NSString *format, ...) {
                           0600);
     if (descriptor < 0) return;
     struct stat status = {0};
-    if (fstat(descriptor, &status) == 0 && status.st_size > 64 * 1024) {
+    if (fstat(descriptor, &status) == 0 && status.st_size > 4 * 1024 * 1024) {
         (void)ftruncate(descriptor, 0);
     }
     NSData *data = [[body stringByAppendingString:@"\n"]
