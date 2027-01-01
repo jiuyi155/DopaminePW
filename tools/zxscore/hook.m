@@ -48,21 +48,30 @@ static id zx_adjust_arg(id arg) {
 }
 
 static void zx_swizzle_selector(Class cls, SEL sel, IMP orig) {
-    const char *types = method_getTypeEncoding(class_getInstanceMethod(cls, sel));
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m == NULL) return;
+    const char *types = method_getTypeEncoding(m);
     if (types == NULL) return;
-    NSUInteger argc = method_getNumberOfArguments(class_getInstanceMethod(cls, sel));
+    NSUInteger argc = method_getNumberOfArguments(m);
+    char retType[8] = {0};
+    method_getReturnType(m, retType, sizeof(retType));
     IMP rep = NULL;
     if (argc == 3) {
+        char argType[16] = {0};
+        method_getArgumentType(m, 2, argType, sizeof(argType));
+        if (argType[0] != '@') return; // only object arguments, never raw pointers/structs
+        if (retType[0] != 'v' && retType[0] != '@') return;
         rep = imp_implementationWithBlock(^(id selfObj, id arg) {
-            id newArg = zx_adjust_arg(arg);
-            return ((id (*)(id, SEL, id))orig)(selfObj, sel, newArg);
-        });
-    } else if (argc == 2) {
-        rep = imp_implementationWithBlock(^(id selfObj) {
-            return ((id (*)(id, SEL))orig)(selfObj, sel);
+            id newArg = arg;
+            @try { newArg = zx_adjust_arg(arg); } @catch (__unused NSException *e) {}
+            if (retType[0] == '@') {
+                return ((id (*)(id, SEL, id))orig)(selfObj, sel, newArg);
+            }
+            ((void (*)(id, SEL, id))orig)(selfObj, sel, newArg);
+            return (id)nil;
         });
     }
-    if (rep != NULL) method_setImplementation(class_getInstanceMethod(cls, sel), rep);
+    if (rep != NULL) method_setImplementation(m, rep);
 }
 
 static void zx_swizzle_all(void) {
@@ -74,6 +83,8 @@ static void zx_swizzle_all(void) {
     n = objc_getClassList(classes, n);
     for (int i = 0; i < n; i++) {
         Class cls = classes[i];
+        const char *image = class_getImageName(cls);
+        if (image == NULL || strstr(image, "zhixue") == NULL) continue;
         unsigned int mcount = 0;
         Method *methods = class_copyMethodList(cls, &mcount);
         for (unsigned int j = 0; j < mcount; j++) {
