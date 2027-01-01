@@ -10,11 +10,12 @@ static void zx_log(NSString *fmt, ...) {
     NSString *body = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
     @synchronized ([NSBundle class]) {
-        FILE *f = fopen("/var/mobile/Library/Logs/zxscore.log", "a");
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"zxscore.log"];
+        FILE *f = fopen(path.UTF8String, "a");
         if (f) {
             fseek(f, 0, SEEK_END);
             long sz = ftell(f);
-            if (sz > 2 * 1024 * 1024) { fclose(f); f = fopen("/var/mobile/Library/Logs/zxscore.log", "w"); }
+            if (sz > 2 * 1024 * 1024) { fclose(f); f = fopen(path.UTF8String, "w"); }
             if (f) { fprintf(f, "%s\n", body.UTF8String); fclose(f); }
         }
     }
