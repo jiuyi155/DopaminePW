@@ -191,8 +191,8 @@ static void diag_dump_view(UIView *view, int depth, NSMutableString *out,
                              (long)label.numberOfLines, (long)label.textAlignment];
         } else if ([view isKindOfClass:UITableViewCell.class]) {
             UITableViewCell *cell = (UITableViewCell *)view;
-            [out appendFormat:@" style=%ld sel=%d accessoryType=%ld accessoryView=%@",
-                             (long)cell.style, cell.selected,
+            [out appendFormat:@" reuse=%@ sel=%d accessoryType=%ld accessoryView=%@",
+                             cell.reuseIdentifier, cell.selected,
                              (long)cell.accessoryType,
                              cell.accessoryView ? NSStringFromClass(cell.accessoryView.class) : @"nil"];
             if (cell.textLabel != nil) {
