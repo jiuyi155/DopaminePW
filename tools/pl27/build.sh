@@ -20,7 +20,7 @@ for A in arm64e arm64; do
     xcrun -sdk iphoneos swiftc -target $T -sdk "$SDK" -emit-library -module-name $NAME \
         -o "$B/$A/$NAME.dylib" "$B/$A"/*.o \
         -Xlinker -install_name -Xlinker "$INSTALL" \
-        -framework Foundation -framework UIKit -framework QuartzCore
+        -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics
 done
 lipo -create "$B/arm64e/$NAME.dylib" "$B/arm64/$NAME.dylib" -output "$B/$NAME.dylib"
 codesign -f -s - "$B/$NAME.dylib"
