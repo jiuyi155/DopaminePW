@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
 static BOOL gSwizzling = NO;
@@ -194,6 +195,58 @@ static void zx_swizzle_all(void) {
     }
 }
 
+static NSString *const kZXFakeJS = @"(function(){"
+@"var applied=0;"
+@"function fakeNode(n){"
+@"  if(!n||n.nodeType!==3)return;"
+@"  var t=n.nodeValue;if(!t)return;"
+@"  var m=t.match(/^(\\s*)(\\d{1,3}(?:\\.\\d{1,2})?)(\\s*分?)(\\s*)$/);"
+@"  if(!m)return;"
+@"  var v=parseFloat(m[2]);"
+@"  if(v>=0&&v<=150){n.nodeValue=m[1]+'999999'+(m[3]||'');applied++;}"
+@"}"
+@"function walk(root){"
+@"  if(!root)return;"
+@"  var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null,false);"
+@"  var n;while((n=w.nextNode()))fakeNode(n);"
+@"}"
+@"function start(){"
+@"  if(!document.body)return;"
+@"  walk(document.body);"
+@"  var obs=new MutationObserver(function(ms){"
+@"    for(var i=0;i<ms.length;i++){var m=ms[i];"
+@"      if(m.type==='characterData')fakeNode(m.target);"
+@"      else{for(var j=0;j<m.addedNodes.length;j++){var a=m.addedNodes[j];if(a.nodeType===3)fakeNode(a);else walk(a);}}}"
+@"  });"
+@"  obs.observe(document.body,{subtree:true,childList:true,characterData:true});"
+@"  setInterval(function(){walk(document.body);},800);"
+@"}"
+@"if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();"
+@"})();";
+
+static void zx_install_webview_js(void) {
+    static BOOL done; if (done) return; done = YES;
+    Class wvCls = NSClassFromString(@"WKWebView");
+    if (!wvCls) return;
+    SEL initSel = NSSelectorFromString(@"initWithFrame:configuration:");
+    Method initM = class_getInstanceMethod(wvCls, initSel);
+    if (initM) {
+        IMP orig = method_getImplementation(initM);
+        IMP rep = imp_implementationWithBlock(^(WKWebView *selfWV, CGRect frame, WKWebViewConfiguration *config) {
+            @try {
+                if ([config isKindOfClass:WKWebViewConfiguration.class]) {
+                    WKUserContentController *ucc = config.userContentController;
+                    if (!ucc) { ucc = [[WKUserContentController alloc] init]; config.userContentController = ucc; }
+                    WKUserScript *script = [[WKUserScript alloc] initWithSource:kZXFakeJS injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
+                    [ucc addUserScript:script];
+                }
+            } @catch (__unused NSException *e) {}
+            return ((id (*)(id, SEL, CGRect, id))orig)(selfWV, initSel, frame, config);
+        });
+        method_setImplementation(initM, rep);
+    }
+}
+
 static void zx_install_vc_web_hooks(void) {
     static BOOL done; if (done) return; done = YES;
     // UIViewController viewDidAppear logging for zhixue VCs
@@ -230,5 +283,6 @@ __attribute__((constructor)) static void zx_init(void) {
     @autoreleasepool {
         zx_swizzle_all();
         zx_install_vc_web_hooks();
+        zx_install_webview_js();
     }
 }
