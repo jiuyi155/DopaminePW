@@ -23,6 +23,7 @@
 #import "PLHeap.h"
 #import "PLSwiftMeta.h"
 #import "PL27Diag.h"
+#import "PL27Fix.h"
 
 extern int32_t PL27DiscoverMetadata(const void *object,
                                     const void **output,
@@ -54,6 +55,9 @@ static const void *gItemIdentifierMetadata;
 static uint32_t gItemIdentityCarrierTag = UINT32_MAX;
 static NSString *gLastSelection;
 static BOOL gPanePushScheduled;
+static NSString *gPendingIdentity;
+static BOOL gSubstituting;
+static __unsafe_unretained UIViewController *gActivePane;
 static NSString *gHandledIdentity;
 static CFTimeInterval gPaneShownAt;
 static BOOL gUserAskedToPop;
@@ -227,6 +231,7 @@ static UIViewController *pane_for_identity(
     if (title == nil) return nil;
     UIViewController *cached = pane_cache()[title];
     if (cached != nil) {
+        PL27FixPreparePane(cached);
         if ([cached respondsToSelector:NSSelectorFromString(
                 @"setRootController:")]) {
             ((void (*)(id, SEL, id))objc_msgSend)(
@@ -300,6 +305,7 @@ static UIViewController *pane_for_identity(
                              OBJC_ASSOCIATION_COPY_NONATOMIC);
     ((UIViewController *)pane).title = title;
     ((UIViewController *)pane).navigationItem.title = title;
+    PL27FixPreparePane((UIViewController *)pane);
     pane_cache()[title] = pane;
     PL27BridgeLog(@"built pane title=%@ class=%@", title,
                NSStringFromClass([pane class]));
@@ -344,27 +350,36 @@ static UINavigationController *active_navigation_controller(void) {
 }
 
 static void schedule_pane_for_identity(NSString *identity) {
-    if (title_for_identity(identity) == nil || gPanePushScheduled ||
-        [identity isEqualToString:gHandledIdentity]) return;
+    if (title_for_identity(identity) == nil || gPanePushScheduled) return;
+    if ([identity isEqualToString:gHandledIdentity]) return;
     gPanePushScheduled = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    NSString *wanted = [identity copy];
+    // SwiftUI performs its own push for the selected sidebar row; bridge_push
+    // substitutes our pane there (wrapped by UIKitNavigationController). Only
+    // fall back to pushing ourselves if that did not happen shortly after.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
         gPanePushScheduled = NO;
+        if (![wanted isEqualToString:gPendingIdentity]) return;
+        if ([wanted isEqualToString:gHandledIdentity]) return;
         UINavigationController *navigation = active_navigation_controller();
         UIViewController *pane = navigation != nil
-            ? pane_for_identity(identity, navigation) : nil;
+            ? pane_for_identity(wanted, navigation) : nil;
         if (navigation == nil || pane == nil) {
-            PL27BridgeLog(@"could not resolve navigation or pane for %@", identity);
+            PL27BridgeLog(@"could not resolve navigation or pane for %@", wanted);
             return;
         }
         if ([navigation.viewControllers containsObject:pane]) return;
-        gHandledIdentity = [identity copy];
+        gHandledIdentity = [wanted copy];
+        gPendingIdentity = nil;
+        gActivePane = pane;
         gPaneShownAt = CACurrentMediaTime();
-        PL27BridgeLog(@"directly pushing pane identity=%@ stack=%lu nav=%@",
-                   identity,
+        PL27BridgeLog(@"fallback directly pushing pane identity=%@ stack=%lu nav=%@",
+                   wanted,
                    (unsigned long)navigation.viewControllers.count,
                    NSStringFromClass(navigation.class));
         [navigation pushViewController:pane animated:YES];
-        PL27DiagAfterPane(pane, navigation, title_for_identity(identity));
+        PL27DiagAfterPane(pane, navigation, title_for_identity(wanted));
     });
 }
 
@@ -382,8 +397,25 @@ static PL27PushIMP gOriginalPush;
 static PL27PopIMP gOriginalPop;
 static PL27ShouldPopIMP gOriginalShouldPop;
 
+static UIViewController *legacy_child_in_controller(UIViewController *controller) {
+    Class psViewController = NSClassFromString(@"PSViewController");
+    if (psViewController != Nil && [controller isKindOfClass:psViewController]) {
+        return controller;
+    }
+    for (UIViewController *child in controller.childViewControllers) {
+        UIViewController *found = legacy_child_in_controller(child);
+        if (found != nil) return found;
+    }
+    return nil;
+}
+
 static void bridge_push(UINavigationController *navigation, SEL selector,
                         UIViewController *controller, BOOL animated) {
+    if (gSubstituting) {
+        gSubstituting = NO;
+        gOriginalPush(navigation, selector, controller, animated);
+        return;
+    }
     NSString *identity = current_selection_identity();
     NSString *title = title_for_identity(identity);
     UIViewController *existingPane = title != nil ? pane_cache()[title] : nil;
@@ -397,19 +429,33 @@ static void bridge_push(UINavigationController *navigation, SEL selector,
         return;
     }
     UIViewController *pane = nil;
-    if (navigation.viewControllers.count == 1 &&
-        title != nil) {
+    BOOL pushedLegacy = legacy_child_in_controller(controller) != nil;
+    if (!pushedLegacy && title != nil &&
+        navigation.viewControllers.count == 1) {
         pane = pane_for_identity(identity, navigation);
         if ([navigation.viewControllers containsObject:pane]) pane = nil;
     }
     if (pane != nil) {
         gHandledIdentity = [identity copy];
+        gPendingIdentity = nil;
+        gActivePane = pane;
         gPaneShownAt = CACurrentMediaTime();
         PL27BridgeLog(@"substituting pane identity=%@ for controller=%@",
                    identity, NSStringFromClass(controller.class));
+        // Re-enter the navigation controller's own push entry point so that
+        // SwiftUI's UIKitNavigationController wraps our pane in its hosting
+        // controller (giving us its nav bar / back button integration).
+        gSubstituting = YES;
+        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(
+            navigation, @selector(pushViewController:animated:), pane, animated);
+        if (gSubstituting) {
+            gSubstituting = NO;
+            gOriginalPush(navigation, selector, pane, animated);
+        }
+        PL27DiagAfterPane(pane, navigation, title);
+        return;
     }
-    gOriginalPush(navigation, selector, pane ?: controller, animated);
-    if (pane != nil) PL27DiagAfterPane(pane, navigation, title);
+    gOriginalPush(navigation, selector, controller, animated);
 }
 
 static UIViewController *bridge_pop(UINavigationController *navigation,
@@ -771,9 +817,14 @@ static void run_bridge(void) {
             if (![selection isEqualToString:gHandledIdentity]) {
                 gHandledIdentity = nil;
             }
+            gPendingIdentity = [selection copy];
             gLastSelection = [selection copy];
         }
         schedule_pane_for_identity(selection);
+        if (gActivePane != nil && gActivePane.isViewLoaded &&
+            gActivePane.view.window != nil) {
+            PL27FixLayout(gActivePane);
+        }
         PL27DiagPoll(gStateInstance);
         return;
     }

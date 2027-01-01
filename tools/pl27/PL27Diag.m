@@ -210,10 +210,15 @@ static void diag_dump_view(UIView *view, int depth, NSMutableString *out,
             diag_dump_cell_ivars(cell, depth + 1, out);
         } else if ([view isKindOfClass:UITableView.class]) {
             UITableView *table = (UITableView *)view;
-            [out appendFormat:@" tableStyle=%ld contentInset=%@ sepInset=%@ layoutMargins=%@",
+            [out appendFormat:@" tableStyle=%ld contentInset=%@ adjustedInset=%@ contentOffset=%@ sepInset=%@ layoutMargins=%@ header=%@",
                              (long)table.style, NSStringFromUIEdgeInsets(table.contentInset),
+                             NSStringFromUIEdgeInsets(table.adjustedContentInset),
+                             NSStringFromCGPoint(table.contentOffset),
                              NSStringFromUIEdgeInsets(table.separatorInset),
-                             NSStringFromUIEdgeInsets(table.layoutMargins)];
+                             NSStringFromUIEdgeInsets(table.layoutMargins),
+                             table.tableHeaderView ? [NSString stringWithFormat:@"%@ %@",
+                                 NSStringFromClass(table.tableHeaderView.class),
+                                 NSStringFromCGRect(table.tableHeaderView.frame)] : @"nil"];
         } else if ([view isKindOfClass:UINavigationBar.class]) {
             UINavigationBar *bar = (UINavigationBar *)view;
             [out appendFormat:@" barHidden=%d items=%lu",
@@ -359,7 +364,8 @@ void PL27DiagAfterPane(UIViewController *pane,
     if (pane == lastPane && now - lastAt < 0.5) return;
     lastPane = pane;
     lastAt = now;
-    NSString *safe = [title stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    NSString *safe = [[title stringByReplacingOccurrencesOfString:@"/" withString:@"_"]
+        stringByReplacingOccurrencesOfString:@" " withString:@"_"];
     __unsafe_unretained UIViewController *weakPane = pane;
     __unsafe_unretained UINavigationController *weakNav = navigation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
@@ -377,6 +383,84 @@ void PL27DiagAfterPane(UIViewController *pane,
     });
 }
 
+static UILabel *diag_find_label(UIView *view, NSString *text, int depth) {
+    if (view == nil || depth > 20) return nil;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        if (label.text.length > 0 && [label.text isEqualToString:text]) return label;
+    }
+    for (UIView *subview in view.subviews) {
+        UILabel *found = diag_find_label(subview, text, depth + 1);
+        if (found != nil) return found;
+    }
+    return nil;
+}
+
+static void diag_select_sidebar(NSString *title) {
+    UIWindow *window = diag_key_window();
+    UILabel *label = diag_find_label(window, title, 0);
+    if (label == nil) {
+        PL27BridgeLog(@"DIAG sidebar: label \"%@\" not found", title);
+        return;
+    }
+    NSMutableArray<NSString *> *chain = [NSMutableArray array];
+    UIView *view = label;
+    UICollectionViewCell *collectionCell = nil;
+    UITableViewCell *tableCell = nil;
+    for (int i = 0; view != nil && i < 12; ++i) {
+        [chain addObject:[NSString stringWithFormat:@"%@ %@",
+                          NSStringFromClass(view.class),
+                          NSStringFromCGRect([view convertRect:view.bounds toView:nil])]];
+        if ([view isKindOfClass:UICollectionViewCell.class]) collectionCell = (UICollectionViewCell *)view;
+        if ([view isKindOfClass:UITableViewCell.class]) tableCell = (UITableViewCell *)view;
+        view = view.superview;
+    }
+    PL27BridgeLog(@"DIAG sidebar chain for \"%@\": %@", title, chain);
+    if (collectionCell != nil) {
+        UIView *parent = collectionCell.superview;
+        while (parent != nil && ![parent isKindOfClass:UICollectionView.class]) parent = parent.superview;
+        UICollectionView *cv = (UICollectionView *)parent;
+        if (cv == nil) {
+            PL27BridgeLog(@"DIAG sidebar: no collection view ancestor");
+            return;
+        }
+        NSIndexPath *indexPath = [cv indexPathForCell:collectionCell];
+        PL27BridgeLog(@"DIAG sidebar collection=%@ indexPath=%@ delegate=%@ responds=%d",
+                      NSStringFromClass(cv.class), indexPath, NSStringFromClass([cv.delegate class]),
+                      [cv.delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]);
+        id<UICollectionViewDelegate> delegate = cv.delegate;
+        if ([delegate respondsToSelector:@selector(collectionView:shouldSelectItemAtIndexPath:)]) {
+            BOOL should = [delegate collectionView:cv shouldSelectItemAtIndexPath:indexPath];
+            PL27BridgeLog(@"DIAG sidebar shouldSelect=%d", should);
+        }
+        if ([delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) {
+            [delegate collectionView:cv didSelectItemAtIndexPath:indexPath];
+            PL27BridgeLog(@"DIAG sidebar didSelect sent");
+        }
+        [cv selectItemAtIndexPath:indexPath animated:YES scrollPosition:UICollectionViewScrollPositionNone];
+        return;
+    }
+    if (tableCell != nil) {
+        UIView *parent = tableCell.superview;
+        while (parent != nil && ![parent isKindOfClass:UITableView.class]) parent = parent.superview;
+        UITableView *tv = (UITableView *)parent;
+        if (tv == nil) {
+            PL27BridgeLog(@"DIAG sidebar: no table view ancestor");
+            return;
+        }
+        NSIndexPath *indexPath = [tv indexPathForCell:tableCell];
+        PL27BridgeLog(@"DIAG sidebar table=%@ indexPath=%@ delegate=%@ responds=%d",
+                      NSStringFromClass(tv.class), indexPath, NSStringFromClass([tv.delegate class]),
+                      [tv.delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]);
+        if ([tv.delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+            [tv.delegate tableView:tv didSelectRowAtIndexPath:indexPath];
+            PL27BridgeLog(@"DIAG sidebar didSelect row sent");
+        }
+        return;
+    }
+    PL27BridgeLog(@"DIAG sidebar: no cell ancestor found");
+}
+
 void PL27DiagPoll(id state) {
     static CFTimeInterval discoveredAt;
     if (discoveredAt == 0) {
@@ -390,6 +474,17 @@ void PL27DiagPoll(id state) {
     NSString *title = diag_read_trim("/var/jb/.pl27_autotest");
     if (title.length == 0) return;
     opened = YES;
+    if ([title hasPrefix:@"SELECT:"]) {
+        NSString *target = [title substringFromIndex:7];
+        PL27BridgeLog(@"DIAG autotest selecting sidebar \"%@\"", target);
+        diag_select_sidebar(target);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            diag_dump([NSString stringWithFormat:@"SELECT_%@", target], nil, nil);
+            diag_screenshot([NSString stringWithFormat:@"SELECT_%@", target]);
+        });
+        return;
+    }
     PL27BridgeLog(@"DIAG autotest opening \"%@\"", title);
     PL27OpenTweak(title);
 }
