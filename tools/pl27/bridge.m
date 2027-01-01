@@ -385,7 +385,9 @@ static void schedule_pane_for_identity(NSString *identity) {
 
 void PL27OpenTweak(NSString *title) {
     if (title.length == 0) return;
-    schedule_pane_for_identity(identity_for_title(title));
+    NSString *identity = identity_for_title(title);
+    gPendingIdentity = [identity copy];
+    schedule_pane_for_identity(identity);
 }
 
 typedef void (*PL27PushIMP)(UINavigationController *, SEL,

@@ -364,8 +364,9 @@ void PL27DiagAfterPane(UIViewController *pane,
     if (pane == lastPane && now - lastAt < 0.5) return;
     lastPane = pane;
     lastAt = now;
-    NSString *safe = [[title stringByReplacingOccurrencesOfString:@"/" withString:@"_"]
-        stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+    NSString *safe = [[[title stringByReplacingOccurrencesOfString:@"/" withString:@"_"]
+        stringByReplacingOccurrencesOfString:@" " withString:@"_"]
+        stringByReplacingOccurrencesOfString:@":" withString:@"_"];
     __unsafe_unretained UIViewController *weakPane = pane;
     __unsafe_unretained UINavigationController *weakNav = navigation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
