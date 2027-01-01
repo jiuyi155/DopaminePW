@@ -217,7 +217,7 @@ static void zx_install_vc_web_hooks(void) {
         Method lr = class_getInstanceMethod(wvCls, @selector(loadRequest:));
         if (lr) {
             IMP orig = method_getImplementation(lr);
-            IMP rep = imp_implementationWithBlock(^(WKWebView *selfWV, NSURLRequest *req) {
+            IMP rep = imp_implementationWithBlock(^(id selfWV, NSURLRequest *req) {
                 @try { zx_log(@"WEBVIEW loadRequest %@", req.URL.absoluteString ?: @"?"); } @catch (__unused NSException *e) {}
                 ((void (*)(id, SEL, id))orig)(selfWV, @selector(loadRequest:), req);
             });
