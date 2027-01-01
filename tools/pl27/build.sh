@@ -13,7 +13,7 @@ for A in arm64e arm64; do
     mkdir -p "$B/$A"
     xcrun -sdk iphoneos swiftc -target $T -sdk "$SDK" -O -parse-as-library -module-name $NAME \
         -wmo -emit-object -o "$B/$A/swift.o" bridge.swift Support/PLSwiftString.swift
-    for f in loader.m bridge.m Support/PLHeap.m Support/PLSwiftMeta.m; do
+    for f in loader.m bridge.m PL27Diag.m Support/PLHeap.m Support/PLSwiftMeta.m; do
         xcrun -sdk iphoneos clang -target $T -isysroot "$SDK" -fobjc-arc -fblocks -O2 -ISupport \
             -Wall -Wno-unused-function -c "$f" -o "$B/$A/$(basename "${f%.m}").o"
     done

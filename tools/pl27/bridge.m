@@ -22,6 +22,7 @@
 
 #import "PLHeap.h"
 #import "PLSwiftMeta.h"
+#import "PL27Diag.h"
 
 extern int32_t PL27DiscoverMetadata(const void *object,
                                     const void **output,
@@ -46,7 +47,6 @@ typedef void *(*PL27SwiftAllocObjectFn)(const void *metadata, size_t size,
 typedef void *(*PL27SwiftRetainFn)(void *object);
 typedef void (*PL27SwiftReleaseFn)(void *object);
 
-static void bridge_log(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 static const void *gInjectedSections;
 static NSInteger gInjectedSectionCount = -1;
 static __unsafe_unretained id gStateInstance;
@@ -240,21 +240,21 @@ static UIViewController *pane_for_identity(
     Class listController = NSClassFromString(@"PSListController");
     Class hostClass = entry_controller_class();
     if (listController == Nil || hostClass == Nil) {
-        bridge_log(@"PSListController is unavailable");
+        PL27BridgeLog(@"PSListController is unavailable");
         return nil;
     }
     id host = [[hostClass alloc] init];
     SEL specifierSelector = NSSelectorFromString(
         @"specifiersFromEntry:sourcePreferenceLoaderBundlePath:title:");
     if (![host respondsToSelector:specifierSelector]) {
-        bridge_log(@"libprefs specifier entry point is unavailable");
+        PL27BridgeLog(@"libprefs specifier entry point is unavailable");
         return nil;
     }
     NSArray *specifiers = ((id (*)(id, SEL, id, id, id))objc_msgSend)(
         host, specifierSelector, entry, record[@"source"], record[@"name"]);
     id specifier = specifiers.firstObject;
     if (specifier == nil) {
-        bridge_log(@"specifier could not be built for %@", title);
+        PL27BridgeLog(@"specifier could not be built for %@", title);
         return nil;
     }
     id pane = nil;
@@ -274,14 +274,14 @@ static UIViewController *pane_for_identity(
     } else {
         SEL controllerSelector = NSSelectorFromString(@"controllerForSpecifier:");
         if (![host respondsToSelector:controllerSelector]) {
-            bridge_log(@"controller resolver is unavailable for %@", title);
+            PL27BridgeLog(@"controller resolver is unavailable for %@", title);
             return nil;
         }
         pane = ((id (*)(id, SEL, id))objc_msgSend)(
             host, controllerSelector, specifier);
     }
     if (![pane isKindOfClass:UIViewController.class]) {
-        bridge_log(@"controller resolution for %@ returned %@", title, pane);
+        PL27BridgeLog(@"controller resolution for %@ returned %@", title, pane);
         return nil;
     }
     if ([pane respondsToSelector:NSSelectorFromString(@"setRootController:")]) {
@@ -301,7 +301,7 @@ static UIViewController *pane_for_identity(
     ((UIViewController *)pane).title = title;
     ((UIViewController *)pane).navigationItem.title = title;
     pane_cache()[title] = pane;
-    bridge_log(@"built pane title=%@ class=%@", title,
+    PL27BridgeLog(@"built pane title=%@ class=%@", title,
                NSStringFromClass([pane class]));
     return pane;
 }
@@ -353,18 +353,24 @@ static void schedule_pane_for_identity(NSString *identity) {
         UIViewController *pane = navigation != nil
             ? pane_for_identity(identity, navigation) : nil;
         if (navigation == nil || pane == nil) {
-            bridge_log(@"could not resolve navigation or pane for %@", identity);
+            PL27BridgeLog(@"could not resolve navigation or pane for %@", identity);
             return;
         }
         if ([navigation.viewControllers containsObject:pane]) return;
         gHandledIdentity = [identity copy];
         gPaneShownAt = CACurrentMediaTime();
-        bridge_log(@"directly pushing pane identity=%@ stack=%lu nav=%@",
+        PL27BridgeLog(@"directly pushing pane identity=%@ stack=%lu nav=%@",
                    identity,
                    (unsigned long)navigation.viewControllers.count,
                    NSStringFromClass(navigation.class));
         [navigation pushViewController:pane animated:YES];
+        PL27DiagAfterPane(pane, navigation, title);
     });
+}
+
+void PL27OpenTweak(NSString *title) {
+    if (title.length == 0) return;
+    schedule_pane_for_identity(identity_for_title(title));
 }
 
 typedef void (*PL27PushIMP)(UINavigationController *, SEL,
@@ -387,7 +393,7 @@ static void bridge_push(UINavigationController *navigation, SEL selector,
         [navigation.viewControllers containsObject:existingPane] &&
         [controllerBundle hasPrefix:@"com.apple.SwiftUI"] &&
         CACurrentMediaTime() - gPaneShownAt <= 2.0) {
-        bridge_log(@"refused immediate duplicate push for %@", title);
+        PL27BridgeLog(@"refused immediate duplicate push for %@", title);
         return;
     }
     UIViewController *pane = nil;
@@ -399,10 +405,11 @@ static void bridge_push(UINavigationController *navigation, SEL selector,
     if (pane != nil) {
         gHandledIdentity = [identity copy];
         gPaneShownAt = CACurrentMediaTime();
-        bridge_log(@"substituting pane identity=%@ for controller=%@",
+        PL27BridgeLog(@"substituting pane identity=%@ for controller=%@",
                    identity, NSStringFromClass(controller.class));
     }
     gOriginalPush(navigation, selector, pane ?: controller, animated);
+    if (pane != nil) PL27DiagAfterPane(pane, navigation, title);
 }
 
 static UIViewController *bridge_pop(UINavigationController *navigation,
@@ -416,7 +423,7 @@ static UIViewController *bridge_pop(UINavigationController *navigation,
             UIGestureRecognizerStateChanged;
     BOOL expired = CACurrentMediaTime() - gPaneShownAt > 2.0;
     if (ours && !gUserAskedToPop && !interactive && !expired) {
-        bridge_log(@"refused immediate housekeeping pop for %@", top.title);
+        PL27BridgeLog(@"refused immediate housekeeping pop for %@", top.title);
         return nil;
     }
     gUserAskedToPop = NO;
@@ -520,7 +527,7 @@ static uint32_t unused_section_tag(const void *sectionsField,
     return UINT32_MAX;
 }
 
-static void bridge_log(NSString *format, ...) {
+void PL27BridgeLog(NSString *format, ...) {
     va_list arguments;
     va_start(arguments, format);
     NSString *body = [[NSString alloc] initWithFormat:format
@@ -553,7 +560,7 @@ static BOOL inject_one_row(id state) {
     Ivar cachedSnapshot = class_getInstanceVariable(
         object_getClass(state), "_cachedSnapshot");
     if (cachedSnapshot == NULL) {
-        bridge_log(@"_cachedSnapshot ivar missing");
+        PL27BridgeLog(@"_cachedSnapshot ivar missing");
         return NO;
     }
     uint8_t *snapshot = (__bridge void *)state +
@@ -569,7 +576,7 @@ static BOOL inject_one_row(id state) {
     const void *metadata[PL27MetadataCount] = {0};
     if (PL27DiscoverMetadata((__bridge const void *)state, metadata,
                              PL27MetadataCount) != PL27MetadataCount) {
-        bridge_log(@"metadata discovery failed");
+        PL27BridgeLog(@"metadata discovery failed");
         return NO;
     }
 
@@ -607,7 +614,7 @@ static BOOL inject_one_row(id state) {
     void *sectionsField = snapshot + snapshotSections;
     NSInteger sectionCount = PLSwiftArrayCount(sectionsField);
     if (sectionCount <= 0) {
-        bridge_log(@"invalid section count %td", sectionCount);
+        PL27BridgeLog(@"invalid section count %td", sectionCount);
         return NO;
     }
     if (*(const void *const *)sectionsField == gInjectedSections &&
@@ -656,21 +663,21 @@ static BOOL inject_one_row(id state) {
     }
     if (templateSection == NULL || templateItems == NULL ||
         templateItem == NULL) {
-        bridge_log(@"no payload-free label template is available");
+        PL27BridgeLog(@"no payload-free label template is available");
         return NO;
     }
 
     void *newItems = allocate_array_like(
         templateItems, (NSInteger)titles.count, itemStride);
     if (newItems == NULL) {
-        bridge_log(@"item allocation failed");
+        PL27BridgeLog(@"item allocation failed");
         return NO;
     }
     uint32_t itemTag =
         PLSwiftEnumTagNamed(itemIdentifierMeta, "connectedHeadphone");
     size_t itemIDSize = PLSwiftTypeSize(itemIdentifierMeta);
     if (itemTag == UINT32_MAX || itemIDSize == 0) {
-        bridge_log(@"item identity carrier unavailable");
+        PL27BridgeLog(@"item identity carrier unavailable");
         return NO;
     }
     gItemIdentifierMetadata = itemIdentifierMeta;
@@ -692,7 +699,7 @@ static BOOL inject_one_row(id state) {
         uint32_t viewTag = PLSwiftEnumTag(newViewType, viewTypeMeta);
         const char *viewCase = PLSwiftEnumCaseName(viewTypeMeta, viewTag);
         if (viewCase == NULL || strcmp(viewCase, "label") != 0) {
-            bridge_log(@"template changed from a label row");
+            PL27BridgeLog(@"template changed from a label row");
             return NO;
         }
         PLSwiftEnumProject(newViewType, viewTypeMeta);
@@ -704,7 +711,7 @@ static BOOL inject_one_row(id state) {
     void *newSections = allocate_array_like(
         sectionsField, sectionCount + 1, sectionStride);
     if (newSections == NULL) {
-        bridge_log(@"section allocation failed");
+        PL27BridgeLog(@"section allocation failed");
         return NO;
     }
     uint8_t *sectionBase =
@@ -723,7 +730,7 @@ static BOOL inject_one_row(id state) {
         sectionIdentifierMeta);
     size_t sectionIDSize = PLSwiftTypeSize(sectionIdentifierMeta);
     if (sectionTag == UINT32_MAX || sectionIDSize == 0) {
-        bridge_log(@"section identity unavailable");
+        PL27BridgeLog(@"section identity unavailable");
         return NO;
     }
     void *newSectionID = (uint8_t *)newSection + sectionID;
@@ -740,7 +747,7 @@ static BOOL inject_one_row(id state) {
         if (swift_memory_functions_ready()) {
             gSwiftRelease(newSections);
         }
-        bridge_log(@"lookup dictionary update failed");
+        PL27BridgeLog(@"lookup dictionary update failed");
         return NO;
     }
     if (currentSections != 0 && swift_memory_functions_ready()) {
@@ -748,7 +755,7 @@ static BOOL inject_one_row(id state) {
     }
     gInjectedSections = newSections;
     gInjectedSectionCount = sectionCount + 1;
-    bridge_log(@"injected %lu preference row(s) as section %td",
+    PL27BridgeLog(@"injected %lu preference row(s) as section %td",
                (unsigned long)titles.count, sectionCount);
     return YES;
 }
@@ -759,7 +766,7 @@ static void run_bridge(void) {
         NSString *selection = current_selection_identity();
         if ((selection != nil || gLastSelection != nil) &&
             ![selection isEqualToString:gLastSelection]) {
-            bridge_log(@"selection changed %@ -> %@", gLastSelection ?: @"none",
+            PL27BridgeLog(@"selection changed %@ -> %@", gLastSelection ?: @"none",
                        selection ?: @"none");
             if (![selection isEqualToString:gHandledIdentity]) {
                 gHandledIdentity = nil;
@@ -767,6 +774,7 @@ static void run_bridge(void) {
             gLastSelection = [selection copy];
         }
         schedule_pane_for_identity(selection);
+        PL27DiagPoll(gStateInstance);
         return;
     }
     // dualboot: walking every malloc zone is not free; while the sidebar state does not exist yet
@@ -781,7 +789,7 @@ static void run_bridge(void) {
     NSUInteger count = PLHeapFindInstances(stateClass, instances, 8);
     if (count > 0) {
         gStateInstance = instances[0];
-        bridge_log(@"SettingsSidebarListState discovered");
+        PL27BridgeLog(@"SettingsSidebarListState discovered");
         (void)inject_one_row(gStateInstance);
     }
 }
@@ -809,6 +817,6 @@ void pl27_start(void) {
     if (observer != NULL) {
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer,
                              kCFRunLoopCommonModes);
-        bridge_log(@"iOS 27 Settings bridge armed");
+        PL27BridgeLog(@"iOS 27 Settings bridge armed");
     }
 }
