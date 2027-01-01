@@ -1,0 +1,33 @@
+name: Build zxscore
+
+on:
+  push:
+    branches:
+      - pl27
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$XC" ]; then sudo xcode-select -s "$XC/Contents/Developer"; fi
+          xcodebuild -version
+      - name: Build zxscore
+        run: |
+          set -euo pipefail
+          cd tools/zxscore
+          chmod +x build.sh
+          ./build.sh out
+          ls -la out
+      - name: Upload zxscore
+        uses: actions/upload-artifact@v4
+        with:
+          name: zxscore
+          path: tools/zxscore/out
+          if-no-files-found: error
