@@ -4,6 +4,28 @@
 
 static BOOL gSwizzling = NO;
 
+static void zx_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void zx_log(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *body = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    @synchronized ([NSBundle class]) {
+        FILE *f = fopen("/var/mobile/Library/Logs/zxscore.log", "a");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            if (sz > 2 * 1024 * 1024) { fclose(f); f = fopen("/var/mobile/Library/Logs/zxscore.log", "w"); }
+            if (f) { fprintf(f, "%s\n", body.UTF8String); fclose(f); }
+        }
+    }
+}
+static NSString *zx_chain(UIView *v) {
+    NSMutableArray *a = [NSMutableArray array];
+    int d = 0;
+    for (UIView *c = v; c != nil && d < 6; c = c.superview, d++) [a addObject:NSStringFromClass(c.class)];
+    return [a componentsJoinedByString:@"<"];
+}
+
 static NSString *zx_fake_text(NSString *s) {
     if (![s isKindOfClass:NSString.class] || s.length == 0) return s;
     NSString *t = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -93,6 +115,16 @@ static void zx_swizzle_all(void) {
             if (strncmp(name, "set", 3) != 0 && strncmp(name, "add", 3) != 0) continue;
             NSString *low = [NSString stringWithUTF8String:name].lowercaseString;
             if (![low containsString:@"score"]) continue;
+            if (getenv("ZXSCORE_QUIET") == NULL) {
+                static NSMutableSet *logged;
+                if (!logged) logged = [NSMutableSet set];
+                NSString *key = [NSString stringWithFormat:@"%@-%s", NSStringFromClass(cls), name];
+                if (![logged containsObject:key] && logged.count < 200) {
+                    [logged addObject:key];
+                    zx_log(@"SCOREMETHOD %@ %s type=%s", NSStringFromClass(cls), name,
+                           method_getTypeEncoding(methods[j]) ?: "?");
+                }
+            }
             zx_swizzle_selector(cls, method_getName(methods[j]), method_getImplementation(methods[j]));
         }
         free(methods);
@@ -106,12 +138,33 @@ static void zx_swizzle_all(void) {
         IMP origSetText = method_getImplementation(setText);
         IMP rep = imp_implementationWithBlock(^(UILabel *selfLabel, NSString *text) {
             NSString *t = text;
+            if (getenv("ZXSCORE_QUIET") == NULL && text.length > 0 && text.length <= 24 &&
+                [text rangeOfCharacterFromSet:[NSCharacterSet decimalDigitCharacterSet]].location != NSNotFound) {
+                zx_log(@"LABEL \"%@\" chain=%@", text, zx_chain(selfLabel));
+            }
             if ([selfLabel isKindOfClass:UILabel.class] && zx_score_context(selfLabel)) {
                 t = zx_fake_text(text);
             }
             ((void (*)(id, SEL, id))origSetText)(selfLabel, @selector(setText:), t);
         });
         method_setImplementation(setText, rep);
+    }
+    if (getenv("ZXSCORE_QUIET") == NULL) {
+        int cn = objc_getClassList(NULL, 0);
+        Class *cs = (Class *)malloc(sizeof(Class) * (size_t)cn);
+        cn = objc_getClassList(cs, cn);
+        for (int i = 0; i < cn; i++) {
+            const char *img = class_getImageName(cs[i]);
+            if (img == NULL || strstr(img, "zhixue") == NULL) continue;
+            NSString *name = NSStringFromClass(cs[i]);
+            if (name.lowercaseString.length > 0 &&
+                ([name.lowercaseString containsString:@"score"] || [name.lowercaseString containsString:@"exam"] ||
+                 [name.lowercaseString containsString:@"report"] || [name.lowercaseString containsString:@"result"])) {
+                zx_log(@"SCORECLASS %@", name);
+            }
+        }
+        free(cs);
+        if (getenv("ZXSCORE_QUIET") == NULL) setenv("ZXSCORE_QUIET", "1", 1);
     }
     Method setAttr = class_getInstanceMethod(labelCls, @selector(setAttributedText:));
     if (setAttr != NULL) {
