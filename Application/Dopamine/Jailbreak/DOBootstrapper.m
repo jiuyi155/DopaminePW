@@ -684,6 +684,33 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
     return nil;
 }
 
+static bool sileo_binary_looks_patched(const char *path)
+{
+    // A sideloading tool (zsign/Sideloadly/etc.) can re-sign the bundled
+    // sileo-persona-fixed.bin, which changes its embedded signature and
+    // therefore its size/CDHash. The two patched instruction words in __TEXT
+    // are not touched by re-signing, so check them directly.
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    bool ok = false;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0x170114) {
+        uint32_t magic = 0;
+        if (pread(fd, &magic, 4, 0) == 4 &&
+            (magic == 0xfeedfacf || magic == 0xfeedfacd || magic == 0xcffaedfe)) {
+            uint8_t insn[8] = {0};
+            if (pread(fd, insn, 4, 0x9ea4) == 4 &&
+                pread(fd, insn + 4, 4, 0x170110) == 4 &&
+                memcmp(insn, "\x00\x00\x80\x52", 4) == 0 &&
+                memcmp(insn + 4, "\x00\x00\x80\x52", 4) == 0) {
+                ok = true;
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
+
 - (NSError *)repairSileoExecutable
 {
     if (![[self installedVersionForPackageWithIdentifier:@"org.coolstar.sileo"] isEqualToString:@"2.5.1"]) return nil;
@@ -710,7 +737,8 @@ NSString *const bootstrapErrorDomain = @"BootstrapErrorDomain";
             struct stat fixedStat;
             if (stat(fixedPath.fileSystemRepresentation, &fixedStat) != 0 ||
                 !S_ISREG(fixedStat.st_mode) ||
-                (fixedStat.st_size != 4539872 && fixedStat.st_size != 4517744)) {
+                ((fixedStat.st_size != 4539872 && fixedStat.st_size != 4517744) &&
+                 !sileo_binary_looks_patched(fixedPath.fileSystemRepresentation))) {
                 return [NSError errorWithDomain:bootstrapErrorDomain code:BootstrapErrorCodeFailedFinalising
                                        userInfo:@{NSLocalizedDescriptionKey: @"Invalid bundled Sileo executable"}];
             }
